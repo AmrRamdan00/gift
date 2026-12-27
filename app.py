@@ -1,0 +1,85 @@
+"""
+"My flower" - a sparkling 3D bouquet for Nour, served with Streamlit.
+
+The bouquet geometry is built in Python (scene.py) and rendered live in the
+viewer's browser with WebGL (bouquet.html), so it works on Streamlit
+Community Cloud, which has no GPU or display.
+
+Run locally:
+    pip install -r requirements.txt
+    streamlit run app.py
+
+Personalise via the sidebar, or with a link such as:
+    https://<your-app>.streamlit.app/?name=Nour&msg=My%20flower
+"""
+
+import json
+from pathlib import Path
+from urllib.parse import urlencode
+
+import streamlit as st
+
+from scene import build_payload
+
+DEFAULT_NAME = "Nour"
+DEFAULT_MESSAGE = "My flower"
+HERE = Path(__file__).parent
+
+st.set_page_config(
+    page_title=f"For {DEFAULT_NAME} \N{ROSE}",
+    page_icon="\N{ROSE}",
+    layout="centered",
+    initial_sidebar_state="collapsed",
+)
+
+st.markdown(
+    """
+    <style>
+      .block-container { padding-top: 1.2rem; padding-bottom: 1rem; }
+      [data-testid="stCaptionContainer"] { text-align: center; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+@st.cache_data(show_spinner=False)
+def scene_json() -> str:
+    """Bouquet geometry, built once per server process."""
+    return json.dumps(build_payload(), separators=(",", ":"))
+
+
+@st.cache_data(show_spinner=False)
+def template() -> str:
+    return (HERE / "bouquet.html").read_text(encoding="utf-8")
+
+
+def render_page(name: str, message: str) -> str:
+    # The text only ever reaches a <canvas> via fillText; escaping "<" keeps it
+    # from closing the <script> tag no matter what is typed.
+    cfg = json.dumps({"name": name, "message": message}).replace("<", "\\u003c")
+    return template().replace("__PAYLOAD__", scene_json()).replace("__CONFIG__", cfg)
+
+
+params = st.query_params
+with st.sidebar:
+    st.header("Personalise")
+    name = st.text_input("Name", params.get("name", DEFAULT_NAME), max_chars=24)
+    message = st.text_input("Message", params.get("msg", DEFAULT_MESSAGE), max_chars=40)
+    height = st.slider("Bouquet height (px)", 560, 1200, 860, step=20)
+    st.divider()
+    st.caption("Shareable link for this text (add it to the end of your app's address):")
+    st.code("?" + urlencode({"name": name, "msg": message}), language=None)
+
+with st.spinner("Arranging the flowers\N{HORIZONTAL ELLIPSIS}"):
+    page = render_page(name.strip(), message.strip())
+
+if hasattr(st, "iframe"):
+    st.iframe(page, height=height)
+else:  # Streamlit releases before st.iframe existed
+    import streamlit.components.v1 as components
+
+    components.html(page, height=height)
+
+st.caption("Drag to rotate \N{MIDDLE DOT} scroll to zoom \N{MIDDLE DOT} "
+           "\N{CLOCKWISE OPEN CIRCLE ARROW} replays \N{MIDDLE DOT} \N{BLACK CIRCLE} saves a 15-second video")

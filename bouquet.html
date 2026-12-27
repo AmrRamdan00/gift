@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Great+Vibes&family=Aref+Ruqaa:wght@700&display=block" rel="stylesheet">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden;
+               font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #wrap { position: relative; width: 100%; height: 100%; display: flex;
+          justify-content: center; align-items: center; }
+  #stage { position: relative; }
+  canvas { display: block; touch-action: none; cursor: grab; }
+  canvas.drag { cursor: grabbing; }
+  .bar { position: absolute; right: 10px; bottom: 10px; display: flex;
+         flex-direction: column; align-items: flex-end; gap: 8px; transition: opacity .4s; }
+  .bar button { background: rgba(48, 8, 20, .55); color: #fde6d8; font-size: 15px;
+                border: 1px solid rgba(255, 196, 176, .30); border-radius: 999px;
+                min-width: 34px; height: 34px; padding: 0 10px; cursor: pointer;
+                backdrop-filter: blur(4px); white-space: nowrap; }
+  .bar button:hover { background: rgba(92, 18, 40, .78); }
+  .bar button:disabled { opacity: .7; cursor: default; font-size: 12px; }
+  #btnRec { color: #ff8fa6; }
+  #hint, #status { position: absolute; left: 0; right: 0; text-align: center;
+                   color: rgba(253, 230, 216, .72); font-size: 12px; pointer-events: none; }
+  #hint { bottom: 18px; transition: opacity 1.2s; }
+  #status { top: 50%; transform: translateY(-50%); font-size: 15px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="stage">
+    <canvas id="c"></canvas>
+    <div id="hint">drag to rotate &middot; scroll to zoom</div>
+    <div id="status">Arranging the flowers&hellip;</div>
+    <div class="bar" id="bar">
+      <button id="btnReplay" title="Replay the animation (R)" aria-label="Replay">&#8635;</button>
+      <button id="btnRec" title="Save a 15-second video" aria-label="Save video">&#9679;</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const SCENE = __PAYLOAD__;
+const CFG = __CONFIG__;
+
+// ---------------------------------------------------------------------------
+// Shaders (ported from the desktop GLSL 1.20 version)
+// ---------------------------------------------------------------------------
+const BG_VERT = `
+attribute vec2 aP;
+varying vec2 vUv;
+void main() { vUv = aP; gl_Position = vec4(aP, 0.999, 1.0); }`;
+
+const BG_FRAG = `
+precision highp float;
+varying vec2 vUv;
+void main() {
+  float d = length(vec2(vUv.x * 1.15, vUv.y * 0.62 - 0.06));   // fades to black at the side edges
+  vec3 c = mix(vec3(0.090, 0.012, 0.036), vec3(0.0), smoothstep(0.0, 1.15, d));
+  // dither so the very dark gradient doesn't band
+  float n = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+  c += (n - 0.5) / 255.0;
+  gl_FragColor = vec4(max(c, 0.0), 1.0);
+}`;
+
+const VELVET_VERT = `
+attribute vec3 aPos;
+attribute vec3 aCol;
+attribute float aOrder;
+uniform mat4 uProj, uView, uModel;
+varying vec3 vCol;
+varying float vOrder;
+void main() {
+  vCol = aCol;
+  vOrder = aOrder;
+  gl_Position = uProj * uView * uModel * vec4(aPos, 1.0);
+}`;
+
+const VELVET_FRAG = `
+precision highp float;
+uniform float uReveal;
+varying vec3 vCol;
+varying float vOrder;
+void main() {
+  if (vOrder > uReveal) discard;
+  float fade = 1.0 - smoothstep(uReveal - 0.06, uReveal + 0.01, vOrder);
+  gl_FragColor = vec4(vCol * fade, 1.0);
+}`;
+
+const PARTICLE_VERT = `
+attribute vec3 aPos;
+attribute vec3 aCol;
+attribute float aSize;
+attribute float aOrder;
+attribute float aPhase;
+attribute float aType;
+attribute float aTrail;
+uniform mat4 uProj, uView, uModel;
+uniform float uTime, uReveal, uPointScale, uMaxPoint;
+varying vec3 vCol;
+varying float vAlpha;
+varying float vType;
+
+void main() {
+  vType = aType;
+  if (aOrder > uReveal + 0.015) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    gl_PointSize = 0.0;
+    vAlpha = 0.0;
+    vCol = vec3(0.0);
+    return;
+  }
+  vec4 eyePos = uView * uModel * vec4(aPos, 1.0);
+  gl_Position = uProj * eyePos;
+
+  float age = uReveal - aOrder;
+  float appear = smoothstep(-0.015, 0.045, age);
+  float pa = (age - 0.022) / 0.032;
+  float pop = exp(-pa * pa);
+
+  bool star = aType > 1.5 && aType < 2.5;
+  float twinkle = 0.74 + 0.26 * sin(uTime * 3.6 + aPhase);
+  if (star) twinkle = 0.52 + 0.48 * sin(uTime * 4.4 + aPhase * 1.7);
+
+  float pulse = 0.0;
+  if (aTrail >= 0.0) {
+    float h1 = fract(uTime * 0.14);
+    float h2 = fract(uTime * 0.14 + 0.50);
+    float d1 = min(abs(aTrail - h1), 1.0 - abs(aTrail - h1)) / 0.068;
+    float d2 = min(abs(aTrail - h2), 1.0 - abs(aTrail - h2)) / 0.068;
+    pulse = 0.72 * exp(-d1 * d1) + 0.50 * exp(-d2 * d2);
+  }
+
+  float dist = max(1.5, -eyePos.z);
+  float sizeFactor = appear * (1.0 + 0.60 * pop + 0.50 * pulse);
+  if (star) sizeFactor *= (0.72 + 0.46 * twinkle);
+  gl_PointSize = clamp(aSize * uPointScale * (13.6 / dist) * sizeFactor, 1.0, uMaxPoint);
+
+  vec3 boosted = aCol * (0.88 + 0.34 * twinkle + 0.90 * pop + 0.95 * pulse);
+  vCol = clamp(boosted, 0.0, 1.65);
+  vAlpha = appear * (0.88 + 0.12 * twinkle + 0.25 * pop);
+}`;
+
+const PARTICLE_FRAG = `
+precision highp float;
+varying vec3 vCol;
+varying float vAlpha;
+varying float vType;
+void main() {
+  if (vAlpha <= 0.005) discard;
+  vec2 p = gl_PointCoord * 2.0 - 1.0;
+  float r = length(p);
+  if (r > 1.0) discard;
+
+  float intensity;
+  vec3 outCol = vCol;
+  if (vType < 0.5) {                       // rhinestone bead
+    float core = exp(-r * r * 14.0);
+    float halo = exp(-r * r * 4.2) * 0.46;
+    intensity = (core + halo) * 0.90;
+    outCol = mix(vCol, vec3(1.0, 0.99, 0.96), core * 0.45);
+  } else if (vType < 1.5) {                // soft glow sprite
+    float g = clamp(1.0 - r, 0.0, 1.0);
+    intensity = g * g * sqrt(g) * 0.28;
+  } else if (vType < 2.5) {                // 4-point starburst glint
+    float ax = abs(p.x), ay = abs(p.y);
+    float spikeH = exp(-ay * 17.0) * pow(clamp(1.0 - ax, 0.0, 1.0), 1.55);
+    float spikeV = exp(-ax * 17.0) * pow(clamp(1.0 - ay, 0.0, 1.0), 1.55);
+    float dx = abs(p.x * 0.7071 - p.y * 0.7071);
+    float dy = abs(p.x * 0.7071 + p.y * 0.7071);
+    float diag = (exp(-dy * 23.0) * pow(clamp(1.0 - dx * 1.4, 0.0, 1.0), 2.1)
+                + exp(-dx * 23.0) * pow(clamp(1.0 - dy * 1.4, 0.0, 1.0), 2.1)) * 0.42;
+    float center = exp(-r * r * 19.0);
+    intensity = (center * 1.25 + spikeH + spikeV + diag) * 0.95;
+    outCol = mix(vCol, vec3(1.0, 0.99, 0.97), clamp(center + 0.38 * (spikeH + spikeV), 0.0, 1.0));
+  } else {                                 // snowflake crystal
+    float core = exp(-r * r * 16.0);
+    float halo = exp(-r * r * 5.0) * 0.50;
+    intensity = (core * 1.15 + halo) * 0.92;
+    outCol = mix(vCol, vec3(1.0), core * 0.58);
+  }
+  gl_FragColor = vec4(outCol * intensity * vAlpha, intensity * vAlpha);
+}`;
+
+// ---------------------------------------------------------------------------
+// Small matrix helpers (column-major, like WebGL expects)
+// ---------------------------------------------------------------------------
+function mul(a, b) {
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++)
+    for (let r = 0; r < 4; r++) {
+      let s = 0;
+      for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+      o[c * 4 + r] = s;
+    }
+  return o;
+}
+function perspective(fovyDeg, aspect, n, f) {
+  const t = 1 / Math.tan(fovyDeg * Math.PI / 360);
+  const o = new Float32Array(16);
+  o[0] = t / aspect; o[5] = t;
+  o[10] = (f + n) / (n - f); o[11] = -1; o[14] = 2 * f * n / (n - f);
+  return o;
+}
+function lookAt(e, t, u) {
+  let f = [t[0] - e[0], t[1] - e[1], t[2] - e[2]];
+  let l = Math.hypot(...f); f = f.map(v => v / l);
+  let s = [f[1] * u[2] - f[2] * u[1], f[2] * u[0] - f[0] * u[2], f[0] * u[1] - f[1] * u[0]];
+  l = Math.hypot(...s); s = s.map(v => v / l);
+  const v = [s[1] * f[2] - s[2] * f[1], s[2] * f[0] - s[0] * f[2], s[0] * f[1] - s[1] * f[0]];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  return new Float32Array([
+    s[0], v[0], -f[0], 0,
+    s[1], v[1], -f[1], 0,
+    s[2], v[2], -f[2], 0,
+    -dot(s, e), -dot(v, e), dot(f, e), 1,
+  ]);
+}
+function rotX(a) { const c = Math.cos(a), s = Math.sin(a);
+  return new Float32Array([1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1]); }
+function rotY(a) { const c = Math.cos(a), s = Math.sin(a);
+  return new Float32Array([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]); }
+function smoothstep(e0, e1, x) { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); }
+
+// ---------------------------------------------------------------------------
+// Data decoding
+// ---------------------------------------------------------------------------
+async function gunzipB64(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Uint16Array(await new Response(stream).arrayBuffer());
+}
+
+function gridIndices(dims, nVerts) {
+  let nTri = 0;
+  for (let g = 0; g < dims.length; g += 2) nTri += (dims[g] - 1) * (dims[g + 1] - 1) * 2;
+  const idx = new Uint32Array(nTri * 3);
+  let base = 0, k = 0;
+  for (let g = 0; g < dims.length; g += 2) {
+    const h = dims[g], w = dims[g + 1];
+    for (let i = 0; i < h - 1; i++)
+      for (let j = 0; j < w - 1; j++) {
+        const p00 = base + i * w + j, p10 = p00 + w, p01 = p00 + 1, p11 = p10 + 1;
+        idx[k++] = p00; idx[k++] = p10; idx[k++] = p11;
+        idx[k++] = p00; idx[k++] = p11; idx[k++] = p01;
+      }
+    base += h * w;
+  }
+  if (base !== nVerts) console.warn('grid vertex mismatch', base, nVerts);
+  return idx;
+}
+
+// ---------------------------------------------------------------------------
+// Sparkling particle text ("Nour", "My flower")
+// ---------------------------------------------------------------------------
+const FONT_STACK = '"Great Vibes", "Aref Ruqaa", "Segoe Script", "Brush Script MT", cursive';
+const RTL = /[֐-ࣿיִ-ﻼ]/;
+
+async function loadFonts(texts) {
+  if (!document.fonts || !document.fonts.load) return;
+  const sample = texts.join(' ');
+  const jobs = [
+    document.fonts.load(`200px "Great Vibes"`, sample),
+    document.fonts.load(`700 200px "Aref Ruqaa"`, sample),
+  ];
+  try { await Promise.race([Promise.allSettled(jobs), new Promise(r => setTimeout(r, 3000))]); }
+  catch (e) { /* fall back to whatever font is available */ }
+}
+
+// Deterministic pseudo-random so the text sparkles the same every replay.
+function rng(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
+
+function textParticles(text, o) {
+  const out = [];
+  text = (text || '').trim();
+  if (!text) return out;
+  const fontPx = 190;
+  const cv = document.createElement('canvas');
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  ctx.font = `${fontPx}px ${FONT_STACK}`;
+  const w = Math.ceil(ctx.measureText(text).width) + fontPx;
+  cv.width = Math.min(w, 4096); cv.height = Math.ceil(fontPx * 1.9);
+  ctx.font = `${fontPx}px ${FONT_STACK}`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#fff';
+  ctx.fillText(text, cv.width / 2, cv.height / 2, cv.width - fontPx * 0.5);
+
+  const img = ctx.getImageData(0, 0, cv.width, cv.height).data;
+  const A = (x, y) => (x < 0 || y < 0 || x >= cv.width || y >= cv.height) ? 0 : img[(y * cv.width + x) * 4 + 3];
+  let x0 = cv.width, x1 = 0, y0 = cv.height, y1 = 0;
+  for (let y = 0; y < cv.height; y++)
+    for (let x = 0; x < cv.width; x++)
+      if (img[(y * cv.width + x) * 4 + 3] > 110) {
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      }
+  if (x1 <= x0 || y1 <= y0) return out;
+  const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+  const scale = Math.min(o.maxW / bw, o.maxH / bh);      // world units per pixel
+  const step = Math.max(1, o.spacing / scale);           // pixels per sample
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  const rtl = RTL.test(text);
+  const rand = rng(o.seed);
+  const mixc = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  const push = (x, y, z, c, size, order, type, trail) =>
+    out.push(x, y, z, c[0], c[1], c[2], size, order, rand() * 6.2832, type, trail);
+
+  let count = 0;
+  for (let py = y0; py <= y1; py += step)
+    for (let px = x0; px <= x1; px += step) {
+      const ix = Math.round(px), iy = Math.round(py);
+      if (A(ix, iy) < 128) continue;
+      const e = Math.max(1, Math.round(step * 1.1));
+      const rim = A(ix - e, iy) < 128 || A(ix + e, iy) < 128 || A(ix, iy - e) < 128 || A(ix, iy + e) < 128;
+      const jx = (rand() - 0.5) * o.spacing * 0.45, jy = (rand() - 0.5) * o.spacing * 0.45;
+      const wx = (px - cx) * scale + jx;
+      const wy = -(py - cy) * scale + o.centerY + jy;
+      let xn = (px - x0) / bw; if (rtl) xn = 1 - xn;
+      const yn = (py - y0) / bh;
+      const order = o.orderStart + (o.orderEnd - o.orderStart) * xn + rand() * 0.006;
+      const trail = Math.min(0.999, xn);
+      const wz = o.z + Math.sin(xn * 5.0) * o.wave;
+      if (rim) {
+        push(wx, wy, wz, o.rim, o.rimSize, order, 0, trail);
+        push(wx, wy, wz - o.depth, mixc(o.colB, o.rim, 0.3), o.rimSize * 0.75, order + 0.004, 0, trail);
+        if (rand() < o.starRate) push(wx, wy, wz + 0.02, [1, 0.98, 0.95], o.starSize * (0.7 + rand() * 0.6), order + 0.01, 2, trail);
+      } else {
+        push(wx, wy, wz, mixc(o.colA, o.colB, yn), o.coreSize * (0.85 + rand() * 0.3), order, 0, trail);
+        push(wx, wy, wz - o.depth * 0.5, mixc(o.colA, o.colB, yn).map(v => v * 0.55), o.coreSize * 0.8, order + 0.003, 0, trail);
+      }
+      if (count++ % o.glowEvery === 0) push(wx, wy, wz - 0.02, o.colA, o.glowSize, order, 1, trail);
+    }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// GL setup
+// ---------------------------------------------------------------------------
+const canvas = document.getElementById('c');
+const statusEl = document.getElementById('status');
+const hintEl = document.getElementById('hint');
+const barEl = document.getElementById('bar');
+const btnRec = document.getElementById('btnRec');
+
+function fail(msg) { statusEl.textContent = msg; throw new Error(msg); }
+
+const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, premultipliedAlpha: false });
+if (!gl) fail('This browser does not support WebGL2, which the bouquet needs.');
+
+function program(vs, fs, attribs) {
+  const sh = (src, type) => {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) fail('Shader error: ' + gl.getShaderInfoLog(s));
+    return s;
+  };
+  const p = gl.createProgram();
+  gl.attachShader(p, sh(vs, gl.VERTEX_SHADER));
+  gl.attachShader(p, sh(fs, gl.FRAGMENT_SHADER));
+  attribs.forEach((name, i) => gl.bindAttribLocation(p, i, name));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) fail('Link error: ' + gl.getProgramInfoLog(p));
+  const u = {};
+  const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) { const info = gl.getActiveUniform(p, i); u[info.name] = gl.getUniformLocation(p, info.name); }
+  return { p, u };
+}
+
+const PART_ATTRS = ['aPos', 'aCol', 'aSize', 'aOrder', 'aPhase', 'aType', 'aTrail'];
+const PART_LAYOUT = [3, 3, 1, 1, 1, 1, 1];           // 11 components per particle
+const VEL_ATTRS = ['aPos', 'aCol', 'aOrder'];
+const VEL_LAYOUT = [3, 3, 1];                        // 7 components per vertex
+
+const bgProg = program(BG_VERT, BG_FRAG, ['aP']);
+const velProg = program(VELVET_VERT, VELVET_FRAG, VEL_ATTRS);
+const partProg = program(PARTICLE_VERT, PARTICLE_FRAG, PART_ATTRS);
+
+function makeVao(buffer, layout, type, bytes, indexBuf) {
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  const stride = layout.reduce((a, b) => a + b, 0) * bytes;
+  let off = 0;
+  layout.forEach((n, i) => {
+    gl.enableVertexAttribArray(i);
+    gl.vertexAttribPointer(i, n, type, false, stride, off);
+    off += n * bytes;
+  });
+  if (indexBuf) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuf);
+  gl.bindVertexArray(null);
+  return vao;
+}
+function buffer(target, data) {
+  const b = gl.createBuffer(); gl.bindBuffer(target, b); gl.bufferData(target, data, gl.STATIC_DRAW); return b;
+}
+
+// ---------------------------------------------------------------------------
+// Animation state & interaction
+// ---------------------------------------------------------------------------
+const REVEAL_SEC = 9.5;
+const state = { yaw: 0, pitch: 0, zoom: 0, start: performance.now(), drag: null };
+
+function replay() { state.start = performance.now(); state.yaw = 0; state.pitch = 0; state.zoom = 0; }
+document.getElementById('btnReplay').onclick = replay;
+window.addEventListener('keydown', e => { if (e.key === 'r' || e.key === 'R') replay(); });
+
+canvas.addEventListener('pointerdown', e => {
+  state.drag = { x: e.clientX, y: e.clientY, id: e.pointerId };
+  canvas.setPointerCapture(e.pointerId); canvas.classList.add('drag');
+  hintEl.style.opacity = 0;
+});
+canvas.addEventListener('pointermove', e => {
+  if (!state.drag || state.drag.id !== e.pointerId) return;
+  state.yaw += (e.clientX - state.drag.x) * 0.0085;
+  state.pitch = Math.max(-0.55, Math.min(0.55, state.pitch + (e.clientY - state.drag.y) * 0.006));
+  state.drag.x = e.clientX; state.drag.y = e.clientY;
+});
+const endDrag = () => { state.drag = null; canvas.classList.remove('drag'); };
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  state.zoom = Math.max(-7, Math.min(7, state.zoom + Math.sign(e.deltaY) * 0.75));
+}, { passive: false });
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const cssH = window.innerHeight;
+  const cssW = Math.min(window.innerWidth, Math.round(cssH * 9 / 16));
+  canvas.style.width = cssW + 'px'; canvas.style.height = cssH + 'px';
+  canvas.width = Math.round(cssW * dpr / 2) * 2;
+  canvas.height = Math.round(cssH * dpr / 2) * 2;
+}
+window.addEventListener('resize', resize);
+resize();
+setTimeout(() => { hintEl.style.opacity = 0; }, 5500);   // gone before the message writes in
+
+// ---------------------------------------------------------------------------
+// Video recording (15 s, in the browser)
+// ---------------------------------------------------------------------------
+function safeName(s) { return (s || 'bouquet').replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 40) || 'bouquet'; }
+
+function recordVideo() {
+  if (!canvas.captureStream || !window.MediaRecorder) {
+    statusEl.textContent = 'This browser cannot record video.'; setTimeout(() => statusEl.textContent = '', 3000); return;
+  }
+  const types = ['video/mp4;codecs=avc1.42E01E', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+  const mime = types.find(t => MediaRecorder.isTypeSupported(t)) || '';
+  const rec = new MediaRecorder(canvas.captureStream(30), mime ? { mimeType: mime, videoBitsPerSecond: 12e6 } : {});
+  const chunks = [];
+  rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  rec.onstop = () => {
+    const type = rec.mimeType || mime || 'video/webm';
+    const blob = new Blob(chunks, { type });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${safeName(CFG.name)}_bouquet.${type.includes('mp4') ? 'mp4' : 'webm'}`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    btnRec.disabled = false; btnRec.innerHTML = '&#9679;';
+    barEl.style.opacity = 1;
+  };
+  replay();
+  rec.start(250);
+  btnRec.disabled = true;
+  barEl.style.opacity = 0.35;
+  const t0 = performance.now();
+  const tick = () => {
+    const left = 15 - (performance.now() - t0) / 1000;
+    if (left <= 0) { rec.stop(); return; }
+    btnRec.textContent = `REC ${Math.ceil(left)}s`;
+    setTimeout(tick, 200);
+  };
+  tick();
+}
+btnRec.onclick = recordVideo;
+
+// ---------------------------------------------------------------------------
+// Build everything, then render
+// ---------------------------------------------------------------------------
+(async function main() {
+  if (typeof DecompressionStream === 'undefined') fail('Please open this page in an up-to-date browser.');
+  const [partData, meshData] = await Promise.all([gunzipB64(SCENE.particles), gunzipB64(SCENE.mesh)]);
+  const indices = gridIndices(SCENE.gridDims, SCENE.nMeshVerts);
+
+  const HALF = gl.HALF_FLOAT;
+  const partVao = makeVao(buffer(gl.ARRAY_BUFFER, partData), PART_LAYOUT, HALF, 2);
+  const meshVao = makeVao(buffer(gl.ARRAY_BUFFER, meshData), VEL_LAYOUT, HALF, 2,
+                          buffer(gl.ELEMENT_ARRAY_BUFFER, indices));
+  const bgVao = makeVao(buffer(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3])), [2], gl.FLOAT, 4);
+
+  await loadFonts([CFG.name, CFG.message]);
+  const GOLD = [1.0, 0.86, 0.62], ROSE = [0.98, 0.50, 0.62], PEARL = [1.0, 0.97, 0.93];
+  const nameP = textParticles(CFG.name, {
+    centerY: 4.70, z: 0.55, maxW: 4.6, maxH: 1.70, spacing: 0.028, depth: 0.10, wave: 0.12,
+    orderStart: 0.93, orderEnd: 1.06, colA: GOLD, colB: ROSE, rim: PEARL,
+    coreSize: 3.3, rimSize: 4.4, glowSize: 24, glowEvery: 22, starRate: 0.035, starSize: 17, seed: 7,
+  });
+  const msgP = textParticles(CFG.message, {
+    centerY: -5.30, z: 0.60, maxW: 3.7, maxH: 0.86, spacing: 0.022, depth: 0.07, wave: 0.06,
+    orderStart: 1.00, orderEnd: 1.11, colA: ROSE, colB: GOLD, rim: PEARL,
+    coreSize: 2.8, rimSize: 3.6, glowSize: 16, glowEvery: 24, starRate: 0.03, starSize: 13, seed: 11,
+  });
+  const textData = new Float32Array(nameP.concat(msgP));
+  const nText = textData.length / 11;
+  const textVao = nText ? makeVao(buffer(gl.ARRAY_BUFFER, textData), PART_LAYOUT, gl.FLOAT, 4) : null;
+
+  const maxPoint = Math.min(160, gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1]);
+  statusEl.textContent = '';
+  state.start = performance.now();
+
+  // Testing aid: open the page with ?t=12 to freeze the animation at 12 s.
+  const fixedT = parseFloat(new URLSearchParams(location.search).get('t'));
+
+  function frame(now) {
+    const t = Number.isFinite(fixedT) ? fixedT : (now - state.start) / 1000;
+    const W = canvas.width, H = canvas.height;
+    gl.viewport(0, 0, W, H);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    const aspect = W / H;
+    const tanHalf = Math.tan(24 * Math.PI / 180);
+    const proj = perspective(48, aspect, 0.2, 90);
+    const reveal = smoothstep(0, REVEAL_SEC, t) * 1.15;
+
+    // Gentle cinematic push-in; always keep the full name and message in frame.
+    let dist = 15.8 - 1.4 * smoothstep(0, 13, t);
+    dist = Math.max(dist, 2.75 / (tanHalf * aspect));
+    dist = Math.max(4.0, dist + state.zoom);
+    const view = lookAt([0, -0.10, dist], [0, -0.10, 0], [0, 1, 0]);
+    const yaw = Math.sin(t * 0.45) * 0.30 + state.yaw;
+    const pitch = Math.sin(t * 0.30) * 0.065 + state.pitch;
+    const model = mul(rotX(pitch), rotY(yaw));
+
+    // Background glow
+    gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
+    gl.useProgram(bgProg.p); gl.bindVertexArray(bgVao); gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // Pass 1: dark velvet occluders (write depth)
+    gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
+    gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(2.5, 2.5);
+    gl.useProgram(velProg.p);
+    gl.uniformMatrix4fv(velProg.u.uProj, false, proj);
+    gl.uniformMatrix4fv(velProg.u.uView, false, view);
+    gl.uniformMatrix4fv(velProg.u.uModel, false, model);
+    gl.uniform1f(velProg.u.uReveal, reveal);
+    gl.bindVertexArray(meshVao);
+    gl.drawElements(gl.TRIANGLES, indices.length, gl.UNSIGNED_INT, 0);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+
+    // Pass 2: additive glowing particles (depth-tested, no depth write)
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE); gl.depthMask(false);
+    gl.useProgram(partProg.p);
+    gl.uniformMatrix4fv(partProg.u.uProj, false, proj);
+    gl.uniformMatrix4fv(partProg.u.uView, false, view);
+    gl.uniformMatrix4fv(partProg.u.uModel, false, model);
+    gl.uniform1f(partProg.u.uTime, t);
+    gl.uniform1f(partProg.u.uReveal, reveal);
+    gl.uniform1f(partProg.u.uPointScale, (H / 960) * 1.42);
+    gl.uniform1f(partProg.u.uMaxPoint, maxPoint);
+    gl.bindVertexArray(partVao);
+    gl.drawArrays(gl.POINTS, 0, SCENE.nParticles);
+    if (textVao) { gl.bindVertexArray(textVao); gl.drawArrays(gl.POINTS, 0, nText); }
+
+    gl.bindVertexArray(null);
+    gl.depthMask(true);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})().catch(err => { console.error(err); if (!statusEl.textContent || statusEl.textContent.startsWith('Arranging')) statusEl.textContent = 'Could not load the bouquet: ' + err.message; });
+</script>
+</body>
+</html>
