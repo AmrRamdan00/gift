@@ -4,8 +4,10 @@ A glowing, rotatable 3D rose bouquet that writes **"Nour"** above it and
 **"My flower"** below it in sparkling script, served as a Streamlit app.
 
 - Drag to rotate, scroll to zoom
-- ↻ replays the assembly animation (or press **R**)
-- ● records a 15-second video in the browser and downloads it (MP4 in Chrome/Edge/Safari, WebM in Firefox)
+- Music (`sound.mp3`) plays in a loop. Browsers only allow sound after a tap, so if
+  it can't start by itself it begins on the first tap, click or drag. 🔊 / **M** turns it on or off
+- ↻ replays the animation and restarts the song (or press **R**)
+- ● records a 15-second video with the music and downloads it (MP4 in Chrome/Edge/Safari, WebM in Firefox)
 - The sidebar (») changes the name and message. You can also set them in the link:
   `?name=Nour&msg=My%20flower`
 
@@ -16,6 +18,7 @@ A glowing, rotatable 3D rose bouquet that writes **"Nour"** above it and
 | `app.py` | The Streamlit page |
 | `scene.py` | Builds the bouquet geometry with numpy |
 | `bouquet.html` | WebGL renderer that runs in the visitor's browser |
+| `sound.mp3` | Background music (replace it with another MP3 of the same name to change the song) |
 | `requirements.txt` | Python packages for Streamlit Cloud |
 | `.streamlit/config.toml` | Dark theme |
 

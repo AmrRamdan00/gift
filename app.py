@@ -13,6 +13,7 @@ Personalise via the sidebar, or with a link such as:
     https://<your-app>.streamlit.app/?name=Nour&msg=My%20flower
 """
 
+import base64
 import json
 from pathlib import Path
 from urllib.parse import urlencode
@@ -24,6 +25,7 @@ from scene import build_payload
 DEFAULT_NAME = "Nour"
 DEFAULT_MESSAGE = "My flower"
 HERE = Path(__file__).parent
+SOUND_FILE = HERE / "sound.mp3"   # background music; the page works without it too
 
 st.set_page_config(
     page_title=f"For {DEFAULT_NAME} \N{ROSE}",
@@ -54,11 +56,23 @@ def template() -> str:
     return (HERE / "bouquet.html").read_text(encoding="utf-8")
 
 
+@st.cache_data(show_spinner=False)
+def sound_json() -> str:
+    """The music as a JSON string holding a data: URL, or null if there's no file."""
+    if not SOUND_FILE.exists():
+        return "null"
+    b64 = base64.b64encode(SOUND_FILE.read_bytes()).decode("ascii")
+    return json.dumps(f"data:audio/mpeg;base64,{b64}")
+
+
 def render_page(name: str, message: str) -> str:
     # The text only ever reaches a <canvas> via fillText; escaping "<" keeps it
     # from closing the <script> tag no matter what is typed.
     cfg = json.dumps({"name": name, "message": message}).replace("<", "\\u003c")
-    return template().replace("__PAYLOAD__", scene_json()).replace("__CONFIG__", cfg)
+    return (template()
+            .replace("__PAYLOAD__", scene_json())
+            .replace("__CONFIG__", cfg)
+            .replace("__SOUND__", sound_json()))
 
 
 params = st.query_params
@@ -66,7 +80,7 @@ with st.sidebar:
     st.header("Personalise")
     name = st.text_input("Name", params.get("name", DEFAULT_NAME), max_chars=24)
     message = st.text_input("Message", params.get("msg", DEFAULT_MESSAGE), max_chars=40)
-    height = st.slider("Bouquet height (px)", 560, 1200, 860, step=20)
+    height = st.slider("Bouquet height (px)", 560, 1200, 780, step=20)
     st.divider()
     st.caption("Shareable link for this text (add it to the end of your app's address):")
     st.code("?" + urlencode({"name": name, "msg": message}), language=None)
@@ -82,4 +96,5 @@ else:  # Streamlit releases before st.iframe existed
     components.html(page, height=height)
 
 st.caption("Drag to rotate \N{MIDDLE DOT} scroll to zoom \N{MIDDLE DOT} "
+           "\N{SPEAKER WITH ONE SOUND WAVE} music on/off \N{MIDDLE DOT} "
            "\N{CLOCKWISE OPEN CIRCLE ARROW} replays \N{MIDDLE DOT} \N{BLACK CIRCLE} saves a 15-second video")

@@ -23,6 +23,10 @@
   .bar button:hover { background: rgba(92, 18, 40, .78); }
   .bar button:disabled { opacity: .7; cursor: default; font-size: 12px; }
   #btnRec { color: #ff8fa6; }
+  #btnSound { display: none; font-size: 14px; }
+  #btnSound.waiting { animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(255, 143, 166, .55); }
+                     50% { box-shadow: 0 0 0 7px rgba(255, 143, 166, 0); } }
   #hint, #status { position: absolute; left: 0; right: 0; text-align: center;
                    color: rgba(253, 230, 216, .72); font-size: 12px; pointer-events: none; }
   #hint { bottom: 18px; transition: opacity 1.2s; }
@@ -36,6 +40,7 @@
     <div id="hint">drag to rotate &middot; scroll to zoom</div>
     <div id="status">Arranging the flowers&hellip;</div>
     <div class="bar" id="bar">
+      <button id="btnSound" title="Music on / off (M)" aria-label="Music on or off">&#128264;</button>
       <button id="btnReplay" title="Replay the animation (R)" aria-label="Replay">&#8635;</button>
       <button id="btnRec" title="Save a 15-second video" aria-label="Save video">&#9679;</button>
     </div>
@@ -45,6 +50,7 @@
 <script>
 const SCENE = __PAYLOAD__;
 const CFG = __CONFIG__;
+const SOUND_URL = __SOUND__;   // data: URL of the music, or null when there is none
 
 // ---------------------------------------------------------------------------
 // Shaders (ported from the desktop GLSL 1.20 version)
@@ -403,9 +409,88 @@ function buffer(target, data) {
 const REVEAL_SEC = 9.5;
 const state = { yaw: 0, pitch: 0, zoom: 0, start: performance.now(), drag: null };
 
-function replay() { state.start = performance.now(); state.yaw = 0; state.pitch = 0; state.zoom = 0; }
+// ---------------------------------------------------------------------------
+// Music
+// ---------------------------------------------------------------------------
+const btnSound = document.getElementById('btnSound');
+const music = { el: null, wanted: true, playing: false, ctx: null, dest: null, fade: 0 };
+
+function updateSoundBtn(waiting) {
+  btnSound.innerHTML = music.playing ? '&#128266;' : (music.wanted ? '&#128264;' : '&#128263;');
+  btnSound.classList.toggle('waiting', !!waiting);
+  btnSound.title = music.playing ? 'Mute music (M)' : 'Play music (M)';
+}
+function fadeIn() {
+  clearInterval(music.fade);
+  const el = music.el;
+  el.volume = 0;
+  music.fade = setInterval(() => {
+    el.volume = Math.min(1, el.volume + 0.05);
+    if (el.volume >= 1) clearInterval(music.fade);
+  }, 60);
+}
+function playMusic(fromStart) {
+  if (!music.el) return Promise.resolve(false);
+  if (fromStart) music.el.currentTime = 0;
+  if (music.ctx && music.ctx.state === 'suspended') music.ctx.resume();
+  return music.el.play()
+    .then(() => { music.playing = true; music.wanted = true; fadeIn(); updateSoundBtn(false); return true; })
+    .catch(() => { music.playing = false; updateSoundBtn(music.wanted); return false; });
+}
+function pauseMusic() {
+  if (!music.el) return;
+  music.el.pause(); music.playing = false; music.wanted = false; updateSoundBtn(false);
+}
+function toggleMusic() { music.playing ? pauseMusic() : playMusic(false); }
+
+// Routes the music through Web Audio so a recording can include it.
+// Only called from a click, so the AudioContext is allowed to start.
+function musicStream() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!music.el || !AC) return null;
+  if (!music.ctx) {
+    music.ctx = new AC();
+    const src = music.ctx.createMediaElementSource(music.el);
+    src.connect(music.ctx.destination);
+    music.dest = music.ctx.createMediaStreamDestination();
+    src.connect(music.dest);
+  }
+  if (music.ctx.state === 'suspended') music.ctx.resume();
+  return music.dest.stream;
+}
+
+if (SOUND_URL) {
+  music.el = new Audio(SOUND_URL);
+  music.el.loop = true;
+  music.el.preload = 'auto';
+  btnSound.style.display = 'block';
+  updateSoundBtn(false);
+  btnSound.addEventListener('click', e => { e.stopPropagation(); toggleMusic(); });
+
+  // Browsers allow sound only after the visitor interacts with the page,
+  // so try right away and otherwise start on the first tap, click, drag or key.
+  playMusic(true).then(ok => {
+    if (ok) return;
+    hintEl.innerHTML = 'tap anywhere for music &#9834; &middot; drag to rotate';
+    const events = ['pointerdown', 'keydown'];
+    const onFirst = e => {
+      if (e.target && e.target.closest && e.target.closest('#btnSound')) return;  // the button handles itself
+      events.forEach(t => window.removeEventListener(t, onFirst, true));
+      if (music.wanted && !music.playing) playMusic(true);
+    };
+    events.forEach(t => window.addEventListener(t, onFirst, true));
+  });
+}
+
+function replay() {
+  state.start = performance.now(); state.yaw = 0; state.pitch = 0; state.zoom = 0;
+  if (music.playing) playMusic(true);
+}
 document.getElementById('btnReplay').onclick = replay;
-window.addEventListener('keydown', e => { if (e.key === 'r' || e.key === 'R') replay(); });
+window.addEventListener('keydown', e => {
+  if (e.key === 'r' || e.key === 'R') replay();
+  if (e.key === 'm' || e.key === 'M') toggleMusic();
+});
 
 canvas.addEventListener('pointerdown', e => {
   state.drag = { x: e.clientX, y: e.clientY, id: e.pointerId };
@@ -447,9 +532,19 @@ function recordVideo() {
   if (!canvas.captureStream || !window.MediaRecorder) {
     statusEl.textContent = 'This browser cannot record video.'; setTimeout(() => statusEl.textContent = '', 3000); return;
   }
-  const types = ['video/mp4;codecs=avc1.42E01E', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+  let stream = canvas.captureStream(30);
+  if (music.el && music.wanted) {
+    const audio = musicStream();
+    if (audio) stream = new MediaStream([...stream.getVideoTracks(), ...audio.getAudioTracks()]);
+  }
+  const withAudio = stream.getAudioTracks().length > 0;
+  const types = withAudio
+    ? ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
+    : ['video/mp4;codecs=avc1.42E01E', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
   const mime = types.find(t => MediaRecorder.isTypeSupported(t)) || '';
-  const rec = new MediaRecorder(canvas.captureStream(30), mime ? { mimeType: mime, videoBitsPerSecond: 12e6 } : {});
+  const opts = mime ? { mimeType: mime, videoBitsPerSecond: 12e6 } : {};
+  if (withAudio) opts.audioBitsPerSecond = 160000;
+  const rec = new MediaRecorder(stream, opts);
   const chunks = [];
   rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
   rec.onstop = () => {
@@ -464,6 +559,7 @@ function recordVideo() {
     barEl.style.opacity = 1;
   };
   replay();
+  if (withAudio) playMusic(true);   // the video starts with the song from the top
   rec.start(250);
   btnRec.disabled = true;
   barEl.style.opacity = 0.35;
