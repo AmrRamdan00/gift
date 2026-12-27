@@ -24,12 +24,23 @@
   .bar button:disabled { opacity: .7; cursor: default; font-size: 12px; }
   #btnRec { color: #ff8fa6; }
   #btnSound { display: none; font-size: 14px; }
-  #btnSound.waiting { animation: pulse 1.6s ease-in-out infinite; }
-  @keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(255, 143, 166, .55); }
-                     50% { box-shadow: 0 0 0 7px rgba(255, 143, 166, 0); } }
+  #gate { position: absolute; inset: 0; display: none; flex-direction: column;
+          align-items: center; justify-content: center; gap: 6px; cursor: pointer;
+          color: #fde6d8; text-align: center; transition: opacity .7s; z-index: 5;
+          background: radial-gradient(ellipse at 50% 45%, rgba(70, 8, 26, .55), rgba(0, 0, 0, .0) 70%); }
+  #gate.gone { opacity: 0; pointer-events: none; }
+  #gateName { font-family: "Great Vibes", "Aref Ruqaa", cursive; font-size: 46px;
+              color: #ffe2cf; text-shadow: 0 0 18px rgba(255, 150, 170, .65); }
+  #gateHeart { font-size: 54px; color: #ff4d6d; line-height: 1;
+               text-shadow: 0 0 22px rgba(255, 77, 109, .85);
+               animation: beat 1.3s ease-in-out infinite; }
+  #gateTap { font-size: 13px; letter-spacing: .18em; text-transform: uppercase;
+             color: rgba(253, 230, 216, .75); margin-top: 8px; }
+  @keyframes beat { 0%, 100% { transform: scale(1); } 15% { transform: scale(1.18); }
+                    30% { transform: scale(1); } 45% { transform: scale(1.12); } }
   #hint, #status { position: absolute; left: 0; right: 0; text-align: center;
                    color: rgba(253, 230, 216, .72); font-size: 12px; pointer-events: none; }
-  #hint { bottom: 18px; transition: opacity 1.2s; }
+  #hint { bottom: 18px; opacity: 0; transition: opacity 1.2s; }
   #status { top: 50%; transform: translateY(-50%); font-size: 15px; }
 </style>
 </head>
@@ -39,6 +50,11 @@
     <canvas id="c"></canvas>
     <div id="hint">drag to rotate &middot; scroll to zoom</div>
     <div id="status">Arranging the flowers&hellip;</div>
+    <div id="gate" role="button" aria-label="Tap to open">
+      <div id="gateName"></div>
+      <div id="gateHeart">&#9829;</div>
+      <div id="gateTap">tap to open</div>
+    </div>
     <div class="bar" id="bar">
       <button id="btnSound" title="Music on / off (M)" aria-label="Music on or off">&#128264;</button>
       <button id="btnReplay" title="Replay the animation (R)" aria-label="Replay">&#8635;</button>
@@ -266,6 +282,9 @@ function gridIndices(dims, nVerts) {
 // ---------------------------------------------------------------------------
 const FONT_STACK = '"Great Vibes", "Aref Ruqaa", "Segoe Script", "Brush Script MT", cursive';
 const RTL = /[֐-ࣿיִ-ﻼ]/;
+const HEARTS = /([♥♡❤❣️]+)/u;   // ♥ ♡ ❤ ❣ (split keeps them)
+const HEARTS_ONE = /^[♥♡❤❣️]+$/u;
+const HEART_A = [1.0, 0.30, 0.42], HEART_B = [0.92, 0.12, 0.26], HEART_RIM = [1.0, 0.72, 0.78];
 
 async function loadFonts(texts) {
   if (!document.fonts || !document.fonts.load) return;
@@ -289,14 +308,32 @@ function textParticles(text, o) {
   const cv = document.createElement('canvas');
   const ctx = cv.getContext('2d', { willReadFrequently: true });
   ctx.font = `${fontPx}px ${FONT_STACK}`;
-  const w = Math.ceil(ctx.measureText(text).width) + fontPx;
-  cv.width = Math.min(w, 4096); cv.height = Math.ceil(fontPx * 1.9);
+  // Hearts are drawn in pure red and the rest in white, so each sampled
+  // pixel can tell whether it belongs to a heart and get rose colours.
+  const rtl = RTL.test(text);
+  let parts = text.split(HEARTS).filter(Boolean).map(s => ({ s, heart: HEARTS_ONE.test(s) }));
+  if (rtl && parts.length > 1) parts = parts.reverse();
+  parts.forEach(p => { p.w = ctx.measureText(p.s).width; });
+  const total = parts.reduce((a, p) => a + p.w, 0);
+  cv.width = Math.min(Math.ceil(total) + fontPx, 4096); cv.height = Math.ceil(fontPx * 1.9);
   ctx.font = `${fontPx}px ${FONT_STACK}`;
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#fff';
-  ctx.fillText(text, cv.width / 2, cv.height / 2, cv.width - fontPx * 0.5);
+  ctx.textBaseline = 'middle';
+  if (parts.length === 1) {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = parts[0].heart ? '#f00' : '#fff';
+    ctx.fillText(text, cv.width / 2, cv.height / 2, cv.width - fontPx * 0.5);
+  } else {
+    ctx.textAlign = 'left';
+    let x = (cv.width - total) / 2;
+    for (const p of parts) {
+      ctx.fillStyle = p.heart ? '#f00' : '#fff';
+      ctx.fillText(p.s, x, cv.height / 2);
+      x += p.w;
+    }
+  }
 
   const img = ctx.getImageData(0, 0, cv.width, cv.height).data;
+  const isHeart = (x, y) => { const i = (y * cv.width + x) * 4; return img[i] - img[i + 1] > 90; };
   const A = (x, y) => (x < 0 || y < 0 || x >= cv.width || y >= cv.height) ? 0 : img[(y * cv.width + x) * 4 + 3];
   let x0 = cv.width, x1 = 0, y0 = cv.height, y1 = 0;
   for (let y = 0; y < cv.height; y++)
@@ -309,7 +346,6 @@ function textParticles(text, o) {
   const scale = Math.min(o.maxW / bw, o.maxH / bh);      // world units per pixel
   const step = Math.max(1, o.spacing / scale);           // pixels per sample
   const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-  const rtl = RTL.test(text);
   const rand = rng(o.seed);
   const mixc = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
   const push = (x, y, z, c, size, order, type, trail) =>
@@ -330,15 +366,18 @@ function textParticles(text, o) {
       const order = o.orderStart + (o.orderEnd - o.orderStart) * xn + rand() * 0.006;
       const trail = Math.min(0.999, xn);
       const wz = o.z + Math.sin(xn * 5.0) * o.wave;
+      const heart = isHeart(ix, iy);
+      const colA = heart ? HEART_A : o.colA, colB = heart ? HEART_B : o.colB;
+      const rimC = heart ? HEART_RIM : o.rim;
       if (rim) {
-        push(wx, wy, wz, o.rim, o.rimSize, order, 0, trail);
-        push(wx, wy, wz - o.depth, mixc(o.colB, o.rim, 0.3), o.rimSize * 0.75, order + 0.004, 0, trail);
+        push(wx, wy, wz, rimC, o.rimSize, order, 0, trail);
+        push(wx, wy, wz - o.depth, mixc(colB, rimC, 0.3), o.rimSize * 0.75, order + 0.004, 0, trail);
         if (rand() < o.starRate) push(wx, wy, wz + 0.02, [1, 0.98, 0.95], o.starSize * (0.7 + rand() * 0.6), order + 0.01, 2, trail);
       } else {
-        push(wx, wy, wz, mixc(o.colA, o.colB, yn), o.coreSize * (0.85 + rand() * 0.3), order, 0, trail);
-        push(wx, wy, wz - o.depth * 0.5, mixc(o.colA, o.colB, yn).map(v => v * 0.55), o.coreSize * 0.8, order + 0.003, 0, trail);
+        push(wx, wy, wz, mixc(colA, colB, yn), o.coreSize * (0.85 + rand() * 0.3), order, 0, trail);
+        push(wx, wy, wz - o.depth * 0.5, mixc(colA, colB, yn).map(v => v * 0.55), o.coreSize * 0.8, order + 0.003, 0, trail);
       }
-      if (count++ % o.glowEvery === 0) push(wx, wy, wz - 0.02, o.colA, o.glowSize, order, 1, trail);
+      if (count++ % o.glowEvery === 0) push(wx, wy, wz - 0.02, colA, heart ? o.glowSize * 1.3 : o.glowSize, order, 1, trail);
     }
   return out;
 }
@@ -407,7 +446,7 @@ function buffer(target, data) {
 // Animation state & interaction
 // ---------------------------------------------------------------------------
 const REVEAL_SEC = 9.5;
-const state = { yaw: 0, pitch: 0, zoom: 0, start: performance.now(), drag: null };
+const state = { yaw: 0, pitch: 0, zoom: 0, start: performance.now(), drag: null, hold: false };
 
 // ---------------------------------------------------------------------------
 // Music
@@ -415,10 +454,10 @@ const state = { yaw: 0, pitch: 0, zoom: 0, start: performance.now(), drag: null 
 const btnSound = document.getElementById('btnSound');
 const music = { el: null, wanted: true, playing: false, ctx: null, dest: null, fade: 0 };
 
-function updateSoundBtn(waiting) {
-  btnSound.innerHTML = music.playing ? '&#128266;' : (music.wanted ? '&#128264;' : '&#128263;');
-  btnSound.classList.toggle('waiting', !!waiting);
-  btnSound.title = music.playing ? 'Mute music (M)' : 'Play music (M)';
+// Music is on by default: the icon shows that unless the visitor mutes it.
+function updateSoundBtn() {
+  btnSound.innerHTML = music.wanted ? '&#128266;' : '&#128263;';
+  btnSound.title = music.wanted ? 'Mute music (M)' : 'Play music (M)';
 }
 function fadeIn() {
   clearInterval(music.fade);
@@ -434,12 +473,12 @@ function playMusic(fromStart) {
   if (fromStart) music.el.currentTime = 0;
   if (music.ctx && music.ctx.state === 'suspended') music.ctx.resume();
   return music.el.play()
-    .then(() => { music.playing = true; music.wanted = true; fadeIn(); updateSoundBtn(false); return true; })
-    .catch(() => { music.playing = false; updateSoundBtn(music.wanted); return false; });
+    .then(() => { music.playing = true; music.wanted = true; fadeIn(); updateSoundBtn(); return true; })
+    .catch(() => { music.playing = false; updateSoundBtn(); return false; });
 }
 function pauseMusic() {
   if (!music.el) return;
-  music.el.pause(); music.playing = false; music.wanted = false; updateSoundBtn(false);
+  music.el.pause(); music.playing = false; music.wanted = false; updateSoundBtn();
 }
 function toggleMusic() { music.playing ? pauseMusic() : playMusic(false); }
 
@@ -464,27 +503,43 @@ if (SOUND_URL) {
   music.el.loop = true;
   music.el.preload = 'auto';
   btnSound.style.display = 'block';
-  updateSoundBtn(false);
+  updateSoundBtn();
   btnSound.addEventListener('click', e => { e.stopPropagation(); toggleMusic(); });
+}
 
-  // Browsers allow sound only after the visitor interacts with the page,
-  // so try right away and otherwise start on the first tap, click, drag or key.
-  playMusic(true).then(ok => {
-    if (ok) return;
-    hintEl.innerHTML = 'tap anywhere for music &#9834; &middot; drag to rotate';
-    const events = ['pointerdown', 'keydown'];
-    const onFirst = e => {
-      if (e.target && e.target.closest && e.target.closest('#btnSound')) return;  // the button handles itself
-      events.forEach(t => window.removeEventListener(t, onFirst, true));
-      if (music.wanted && !music.playing) playMusic(true);
+// Browsers only allow sound after the visitor taps or clicks. If the music
+// can't start by itself, the bouquet waits behind a "tap to open" screen so
+// the first tap starts the animation and the song together.
+const gateEl = document.getElementById('gate');
+function waitForTap() {
+  return new Promise(resolve => {
+    document.getElementById('gateName').textContent = CFG.name ? `For ${CFG.name}` : '';
+    gateEl.style.display = 'flex';
+    state.hold = true;
+    const targets = [window];
+    try { if (window.parent && window.parent !== window) targets.push(window.parent); } catch (e) {}
+    const open = e => {
+      if (e && e.type === 'keydown' && /^(Shift|Control|Alt|Meta|Tab)$/.test(e.key)) return;
+      targets.forEach(w => ['pointerdown', 'keydown'].forEach(t => { try { w.removeEventListener(t, open, true); } catch (err) {} }));
+      gateEl.classList.add('gone');
+      setTimeout(() => { gateEl.style.display = 'none'; }, 700);
+      state.hold = false;
+      resolve();
     };
-    events.forEach(t => window.addEventListener(t, onFirst, true));
+    // A tap anywhere opens it, including on the Streamlit page around the bouquet.
+    targets.forEach(w => ['pointerdown', 'keydown'].forEach(t => { try { w.addEventListener(t, open, true); } catch (err) {} }));
   });
+}
+
+function showHint() {
+  hintEl.style.opacity = 1;
+  clearTimeout(showHint.timer);
+  showHint.timer = setTimeout(() => { hintEl.style.opacity = 0; }, 5500);   // gone before the message writes in
 }
 
 function replay() {
   state.start = performance.now(); state.yaw = 0; state.pitch = 0; state.zoom = 0;
-  if (music.playing) playMusic(true);
+  if (music.wanted) playMusic(true);
 }
 document.getElementById('btnReplay').onclick = replay;
 window.addEventListener('keydown', e => {
@@ -521,7 +576,6 @@ function resize() {
 }
 window.addEventListener('resize', resize);
 resize();
-setTimeout(() => { hintEl.style.opacity = 0; }, 5500);   // gone before the message writes in
 
 // ---------------------------------------------------------------------------
 // Video recording (15 s, in the browser)
@@ -588,19 +642,25 @@ btnRec.onclick = recordVideo;
                           buffer(gl.ELEMENT_ARRAY_BUFFER, indices));
   const bgVao = makeVao(buffer(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3])), [2], gl.FLOAT, 4);
 
-  await loadFonts([CFG.name, CFG.message]);
+  await loadFonts([CFG.name, CFG.sub, CFG.message]);
   const GOLD = [1.0, 0.86, 0.62], ROSE = [0.98, 0.50, 0.62], PEARL = [1.0, 0.97, 0.93];
+  // Writing order: the name, then the line under it, then the message at the bottom.
   const nameP = textParticles(CFG.name, {
-    centerY: 4.70, z: 0.55, maxW: 4.6, maxH: 1.70, spacing: 0.028, depth: 0.10, wave: 0.12,
-    orderStart: 0.93, orderEnd: 1.06, colA: GOLD, colB: ROSE, rim: PEARL,
+    centerY: 5.00, z: 0.55, maxW: 4.4, maxH: 1.50, spacing: 0.028, depth: 0.10, wave: 0.12,
+    orderStart: 0.93, orderEnd: 1.05, colA: GOLD, colB: ROSE, rim: PEARL,
     coreSize: 3.3, rimSize: 4.4, glowSize: 24, glowEvery: 22, starRate: 0.035, starSize: 17, seed: 7,
+  });
+  const subP = textParticles(CFG.sub, {
+    centerY: 3.98, z: 0.60, maxW: 3.3, maxH: 0.56, spacing: 0.020, depth: 0.06, wave: 0.05,
+    orderStart: 1.01, orderEnd: 1.09, colA: PEARL, colB: GOLD, rim: PEARL,
+    coreSize: 2.6, rimSize: 3.3, glowSize: 14, glowEvery: 22, starRate: 0.03, starSize: 12, seed: 5,
   });
   const msgP = textParticles(CFG.message, {
     centerY: -5.30, z: 0.60, maxW: 3.7, maxH: 0.86, spacing: 0.022, depth: 0.07, wave: 0.06,
-    orderStart: 1.00, orderEnd: 1.11, colA: ROSE, colB: GOLD, rim: PEARL,
+    orderStart: 1.04, orderEnd: 1.13, colA: ROSE, colB: GOLD, rim: PEARL,
     coreSize: 2.8, rimSize: 3.6, glowSize: 16, glowEvery: 24, starRate: 0.03, starSize: 13, seed: 11,
   });
-  const textData = new Float32Array(nameP.concat(msgP));
+  const textData = new Float32Array(nameP.concat(subP, msgP));
   const nText = textData.length / 11;
   const textVao = nText ? makeVao(buffer(gl.ARRAY_BUFFER, textData), PART_LAYOUT, gl.FLOAT, 4) : null;
 
@@ -611,8 +671,20 @@ btnRec.onclick = recordVideo;
   // Testing aid: open the page with ?t=12 to freeze the animation at 12 s.
   const fixedT = parseFloat(new URLSearchParams(location.search).get('t'));
 
+  // Music on by default: start it now if the browser lets us, otherwise
+  // hold the bouquet behind the "tap to open" screen until the first tap.
+  if (music.el && !Number.isFinite(fixedT)) {
+    state.hold = true;
+    playMusic(true).then(ok => {
+      if (ok) { state.hold = false; state.start = performance.now(); showHint(); return; }
+      waitForTap().then(() => { replay(); showHint(); });
+    });
+  } else {
+    showHint();
+  }
+
   function frame(now) {
-    const t = Number.isFinite(fixedT) ? fixedT : (now - state.start) / 1000;
+    const t = Number.isFinite(fixedT) ? fixedT : (state.hold ? 0 : (now - state.start) / 1000);
     const W = canvas.width, H = canvas.height;
     gl.viewport(0, 0, W, H);
     gl.clearColor(0, 0, 0, 1);
@@ -624,7 +696,7 @@ btnRec.onclick = recordVideo;
     const reveal = smoothstep(0, REVEAL_SEC, t) * 1.15;
 
     // Gentle cinematic push-in; always keep the full name and message in frame.
-    let dist = 15.8 - 1.4 * smoothstep(0, 13, t);
+    let dist = 16.2 - 1.4 * smoothstep(0, 13, t);
     dist = Math.max(dist, 2.75 / (tanHalf * aspect));
     dist = Math.max(4.0, dist + state.zoom);
     const view = lookAt([0, -0.10, dist], [0, -0.10, 0], [0, 1, 0]);

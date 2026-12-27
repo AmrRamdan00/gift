@@ -1,15 +1,17 @@
 # My flower — a sparkling 3D bouquet for Nour
 
-A glowing, rotatable 3D rose bouquet that writes **"Nour"** above it and
-**"My flower"** below it in sparkling script, served as a Streamlit app.
+A glowing, rotatable 3D rose bouquet that writes **"Nour"** and
+**"2027 ♥ Forever"** above it and **"My flower"** below it in sparkling script,
+served as a Streamlit app.
 
 - Drag to rotate, scroll to zoom
-- Music (`sound.mp3`) plays in a loop. Browsers only allow sound after a tap, so if
-  it can't start by itself it begins on the first tap, click or drag. 🔊 / **M** turns it on or off
+- Music (`sound.mp3`) is on by default and loops. Browsers only allow sound after a tap,
+  so when it can't start by itself the page opens with a "For Nour ♥ tap to open" screen:
+  the tap starts the bouquet and the song together. 🔊 / **M** turns the music on or off
 - ↻ replays the animation and restarts the song (or press **R**)
 - ● records a 15-second video with the music and downloads it (MP4 in Chrome/Edge/Safari, WebM in Firefox)
-- The sidebar (») changes the name and message. You can also set them in the link:
-  `?name=Nour&msg=My%20flower`
+- The sidebar (») changes the three lines of text. You can also set them in the link:
+  `?name=Nour&sub=2027%20%E2%99%A5%20Forever&msg=My%20flower` (a ♥ in any line glows red)
 
 ## Files
 

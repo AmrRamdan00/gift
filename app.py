@@ -23,6 +23,7 @@ import streamlit as st
 from scene import build_payload
 
 DEFAULT_NAME = "Nour"
+DEFAULT_SUB = "2027 \N{BLACK HEART SUIT} Forever"   # line under the name
 DEFAULT_MESSAGE = "My flower"
 HERE = Path(__file__).parent
 SOUND_FILE = HERE / "sound.mp3"   # background music; the page works without it too
@@ -65,10 +66,10 @@ def sound_json() -> str:
     return json.dumps(f"data:audio/mpeg;base64,{b64}")
 
 
-def render_page(name: str, message: str) -> str:
+def render_page(name: str, sub: str, message: str) -> str:
     # The text only ever reaches a <canvas> via fillText; escaping "<" keeps it
     # from closing the <script> tag no matter what is typed.
-    cfg = json.dumps({"name": name, "message": message}).replace("<", "\\u003c")
+    cfg = json.dumps({"name": name, "sub": sub, "message": message}).replace("<", "\\u003c")
     return (template()
             .replace("__PAYLOAD__", scene_json())
             .replace("__CONFIG__", cfg)
@@ -79,14 +80,16 @@ params = st.query_params
 with st.sidebar:
     st.header("Personalise")
     name = st.text_input("Name", params.get("name", DEFAULT_NAME), max_chars=24)
+    sub = st.text_input("Line under the name", params.get("sub", DEFAULT_SUB), max_chars=30,
+                        help="A \N{BLACK HEART SUIT} or \N{WHITE HEART SUIT} here glows red.")
     message = st.text_input("Message", params.get("msg", DEFAULT_MESSAGE), max_chars=40)
     height = st.slider("Bouquet height (px)", 560, 1200, 780, step=20)
     st.divider()
     st.caption("Shareable link for this text (add it to the end of your app's address):")
-    st.code("?" + urlencode({"name": name, "msg": message}), language=None)
+    st.code("?" + urlencode({"name": name, "sub": sub, "msg": message}), language=None)
 
 with st.spinner("Arranging the flowers\N{HORIZONTAL ELLIPSIS}"):
-    page = render_page(name.strip(), message.strip())
+    page = render_page(name.strip(), sub.strip(), message.strip())
 
 if hasattr(st, "iframe"):
     st.iframe(page, height=height)
